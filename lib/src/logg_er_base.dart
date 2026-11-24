@@ -1,22 +1,20 @@
-// TODO: Put public facing types in this file.
-
 import 'dart:async';
-import 'dart:io';
+import 'dart:isolate';
 
 import 'loggers.dart';
 
-/// Checks if you are awesome. Spoiler: you are.
-class Awesome {
-  bool get isAwesome => true;
+class LoggerException implements Exception {
+  String message;
+
+  new(this.message);
+
+  @override
+  String toString() => message;
 }
 
-class LoggerException implements Exception{
-  
-}
+enum LogSeverity { error, warning, info, debug }
 
-enum LogSeverity {error, warning, info, debug}
-
-class LogMessage{
+class LogMessage {
   final DateTime dateTime;
   final LogSeverity severity;
   final String componentName;
@@ -25,29 +23,61 @@ class LogMessage{
   new(this.dateTime, this.severity, this.componentName, this.message);
 }
 
-sealed class _LoggerInterface{
-  Future<void> error(LogMessage message);
-  Future<void> warning(LogMessage message);
-  Future<void> info(LogMessage message);
-  Future<void> debug(LogMessage message);
+sealed class _LoggerInterface {
+  void error(LogMessage message);
+  void warning(LogMessage message);
+  void info(LogMessage message);
+  void debug(LogMessage message);
 }
 
-class LoggerHandler implements _LoggerInterface{}
+class LoggerHandler implements _LoggerInterface {
+  SendPort _sdPort;
 
-class Logger implements _LoggerInterface{
-  late final LoggerHandler _handler = LoggerHandler();
+  new(this._sdPort);
+
+  @override
+  void error(LogMessage message) {
+    _sdPort.send(message);
+  }
+
+  @override
+  void warning(LogMessage message) {
+    _sdPort.send(message);
+  }
+
+  @override
+  void info(LogMessage message) {
+    _sdPort.send(message);
+  }
+
+  @override
+  void debug(LogMessage message) {
+    _sdPort.send(message);
+  }
+}
+
+class Logger implements _LoggerInterface {
+  late final LoggerHandler _handler = LoggerHandler(_rcPort.sendPort);
   LoggerHandler get handler {
     return _handler;
-    }
-  
+  }
+
+  late ReceivePort _rcPort = ReceivePort();
+
   final List<LoggerInstance> _loggers;
+  List<LogMessage> _logs = [];
 
   LogSeverity severity;
 
-  new(List<LoggerInstance> loggers, [this.severity = .info]): _loggers = loggers {
+  new(List<LoggerInstance> loggers, [this.severity = .info])
+    : _loggers = loggers {
     if (loggers.isEmpty) {
-      throw Exception();
+      return;
     }
+  }
+
+  void _addLog(LogMessage message) {
+    _logs.add(message);
   }
 
   Future<void> write(LogMessage message) async {
@@ -56,4 +86,23 @@ class Logger implements _LoggerInterface{
     }
   }
 
+  @override
+  void error(LogMessage message) {
+    _addLog(message);
+  }
+
+  @override
+  void warning(LogMessage message) {
+    _addLog(message);
+  }
+
+  @override
+  void info(LogMessage message) {
+    _addLog(message);
+  }
+
+  @override
+  void debug(LogMessage message) {
+    _addLog(message);
+  }
 }
