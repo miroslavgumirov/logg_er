@@ -3,6 +3,8 @@ import 'dart:isolate';
 
 import 'loggers.dart';
 
+enum LogSeverity { error, warning, info, debug }
+
 class LoggerException implements Exception {
   String message;
 
@@ -12,22 +14,20 @@ class LoggerException implements Exception {
   String toString() => message;
 }
 
-enum LogSeverity { error, warning, info, debug }
-
 class LogMessage {
   final DateTime dateTime;
   final LogSeverity severity;
-  final String componentName;
+  final String? componentName;
   final String message;
 
-  new(this.dateTime, this.severity, this.componentName, this.message);
+  new(this.dateTime, this.severity, this.message, [this.componentName]);
 }
 
 sealed class _LoggerInterface {
-  void error(LogMessage message);
-  void warning(LogMessage message);
-  void info(LogMessage message);
-  void debug(LogMessage message);
+  void error(String message, [String? component]);
+  void warning(String message, [String? component]);
+  void info(String message, [String? component]);
+  void debug(String message, [String? component]);
 }
 
 class LoggerHandler implements _LoggerInterface {
@@ -35,24 +35,28 @@ class LoggerHandler implements _LoggerInterface {
 
   new(this._sdPort);
 
-  @override
-  void error(LogMessage message) {
+  void _send(LogMessage message) {
     _sdPort.send(message);
   }
 
   @override
-  void warning(LogMessage message) {
-    _sdPort.send(message);
+  void error(String message, [String? component]) {
+    _send(LogMessage(DateTime.now(), LogSeverity.error, message, component));
   }
 
   @override
-  void info(LogMessage message) {
-    _sdPort.send(message);
+  void warning(String message, [String? component]) {
+    _send(LogMessage(DateTime.now(), LogSeverity.warning, message, component));
   }
 
   @override
-  void debug(LogMessage message) {
-    _sdPort.send(message);
+  void info(String message, [String? component]) {
+    _send(LogMessage(DateTime.now(), LogSeverity.info, message, component));
+  }
+
+  @override
+  void debug(String message, [String? component]) {
+    _send(LogMessage(DateTime.now(), LogSeverity.error, message, component));
   }
 }
 
@@ -68,9 +72,15 @@ class Logger implements _LoggerInterface {
   List<LogMessage> _logs = [];
 
   LogSeverity severity;
+  Duration flushInterval;
+  bool toUTC;
 
-  new(List<LoggerInstance> loggers, [this.severity = .info])
-    : _loggers = loggers {
+  new(
+    List<LoggerInstance> loggers, [
+    this.severity = .info,
+    this.flushInterval = Duration(seconds: 1),
+    this.toUTC = false,
+  ]) : _loggers = loggers {
     if (loggers.isEmpty) {
       return;
     }
@@ -87,22 +97,22 @@ class Logger implements _LoggerInterface {
   }
 
   @override
-  void error(LogMessage message) {
-    _addLog(message);
+  void error(String message, [String? component]) {
+    _addLog(LogMessage(DateTime.now(), LogSeverity.error, message, component));
   }
 
   @override
-  void warning(LogMessage message) {
-    _addLog(message);
+  void warning(String message, [String? component]) {
+    _addLog(LogMessage(DateTime.now(), LogSeverity.error, message, component));
   }
 
   @override
-  void info(LogMessage message) {
-    _addLog(message);
+  void info(String message, [String? component]) {
+    _addLog(LogMessage(DateTime.now(), LogSeverity.error, message, component));
   }
 
   @override
-  void debug(LogMessage message) {
-    _addLog(message);
+  void debug(String message, [String? component]) {
+    _addLog(LogMessage(DateTime.now(), LogSeverity.error, message, component));
   }
 }
