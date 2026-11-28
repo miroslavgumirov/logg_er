@@ -1,8 +1,8 @@
-// import 'dart:async';
 import 'dart:async';
 import 'dart:isolate';
 
 import 'loggers.dart';
+import 'utils.dart';
 
 enum LogSeverity { error, warning, info, debug }
 
@@ -32,37 +32,38 @@ sealed class _LoggerInterface {
 }
 
 class LoggerHandler implements _LoggerInterface {
-  SendPort _sdPort;
+  final SendPort _sdPort;
+  final bool _toUTC;
 
-  new(this._sdPort);
+  new(this._sdPort, this._toUTC);
 
-  void _send(LogMessage message) {
-    _sdPort.send(message);
+  void _send(LogSeverity level, String message, String? component) {
+    _sdPort.send(LogMessage(getTime(_toUTC), level, message, component));
   }
 
   @override
   void error(String message, [String? component]) {
-    _send(LogMessage(DateTime.now(), LogSeverity.error, message, component));
+    _send(LogSeverity.error, message, component);
   }
 
   @override
   void warning(String message, [String? component]) {
-    _send(LogMessage(DateTime.now(), LogSeverity.warning, message, component));
+    _send(LogSeverity.warning, message, component);
   }
 
   @override
   void info(String message, [String? component]) {
-    _send(LogMessage(DateTime.now(), LogSeverity.info, message, component));
+    _send(LogSeverity.info, message, component);
   }
 
   @override
   void debug(String message, [String? component]) {
-    _send(LogMessage(DateTime.now(), LogSeverity.error, message, component));
+    _send(LogSeverity.info, message, component);
   }
 }
 
 class Logger implements _LoggerInterface {
-  late final LoggerHandler _handler = LoggerHandler(_rcPort.sendPort);
+  late final LoggerHandler _handler = LoggerHandler(_rcPort.sendPort, _toUTC);
   LoggerHandler get handler {
     return _handler;
   }
@@ -74,6 +75,8 @@ class Logger implements _LoggerInterface {
   List<LogMessage> _logs = [];
   Future<void>? _startFuture;
   Future<void>? _stopFuture;
+  final bool _toUTC;
+  final Duration flushInterval;
 
   // Flush timer
   late final Timer _timer;
@@ -81,15 +84,14 @@ class Logger implements _LoggerInterface {
 
   // Settings
   LogSeverity severity;
-  Duration flushInterval;
-  bool toUTC;
 
   new(
     List<LoggerInstance> loggers, [
     this.severity = .info,
     this.flushInterval = const Duration(seconds: 1),
-    this.toUTC = false,
-  ]) : _initLoggers = loggers {
+    bool toUTC = false,
+  ]) : _initLoggers = loggers,
+       _toUTC = toUTC {
     if (loggers.isEmpty) return;
   }
 
@@ -141,8 +143,7 @@ class Logger implements _LoggerInterface {
       throw StateError('Cannot log after shutdown has begun.');
     }
     if (level.index > severity.index) return;
-    final timestamp = toUTC ? DateTime.timestamp() : DateTime.now();
-    _logs.add(LogMessage(timestamp, level, message, component));
+    _logs.add(LogMessage(getTime(_toUTC), level, message, component));
   }
 
   Future<void> _write() async {
