@@ -1,4 +1,4 @@
-import 'dart:async';
+// import 'dart:async';
 import 'dart:isolate';
 
 import 'loggers.dart';
@@ -17,8 +17,8 @@ class LoggerException implements Exception {
 class LogMessage {
   final DateTime dateTime;
   final LogSeverity severity;
-  final String? componentName;
   final String message;
+  final String? componentName;
 
   new(this.dateTime, this.severity, this.message, [this.componentName]);
 }
@@ -67,10 +67,12 @@ class Logger implements _LoggerInterface {
   }
 
   late ReceivePort _rcPort = ReceivePort();
-
-  final List<LoggerInstance> _loggers;
+  // Loggerst and log messages
+  late List<LoggerInstance> _loggers;
+  List<LoggerInstance>? _initLoggers;
   List<LogMessage> _logs = [];
 
+  // Settings
   LogSeverity severity;
   Duration flushInterval;
   bool toUTC;
@@ -78,21 +80,48 @@ class Logger implements _LoggerInterface {
   new(
     List<LoggerInstance> loggers, [
     this.severity = .info,
-    this.flushInterval = Duration(seconds: 1),
+    this.flushInterval = const Duration(seconds: 1),
     this.toUTC = false,
-  ]) : _loggers = loggers {
-    if (loggers.isEmpty) {
-      return;
+  ]) : _initLoggers = loggers {
+    if (loggers.isEmpty) return;
+  }
+
+  Future<void> start() async {
+    for (final logger in _initLoggers!) {
+      try {
+        await logger.start();
+        _loggers.add(logger);
+      } catch (e, t) {
+        print('ERROR: $e: $t');
+      }
+    }
+    _initLoggers = null;
+  }
+
+  Future<void> stop() async {
+    for (final logger in _loggers) {
+      try {
+        await logger.stop();
+      } catch (e, t) {
+        print('ERROR: $e: $t');
+      }
     }
   }
 
   void _addLog(LogMessage message) {
-    _logs.add(message);
+    if (message.severity.index >= severity.index) {
+      if (toUTC) message.dateTime.toUtc();
+      _logs.add(message);
+    }
   }
 
-  Future<void> write(LogMessage message) async {
-    if (message.severity.index >= severity.index) {
-      await Future.wait(_loggers.map((logger) => logger.write()));
+  Future<void> _write(LogMessage message) async {
+    for (final logger in _loggers) {
+      try {
+        await logger.write();
+      } catch (e, t) {
+        print('ERROR: $e: $t');
+      }
     }
   }
 
