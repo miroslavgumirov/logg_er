@@ -1,93 +1,66 @@
 import 'dart:async';
 import 'dart:isolate';
 
-import 'loggers.dart';
-import 'utils.dart';
+import 'log_message.dart';
+import 'logger_instance.dart';
 
-enum LogSeverity { error, warning, info, debug }
+DateTime _timestamp(bool utc) => utc ? DateTime.timestamp() : DateTime.now();
 
-class LoggerException implements Exception {
-  String message;
+mixin _LogMethods {
+  void _log(LogSeverity level, String message, String? component);
 
-  new(this.message);
+  void error(String message, [String? component]) =>
+      _log(LogSeverity.error, message, component);
 
-  @override
-  String toString() => message;
+  void warning(String message, [String? component]) =>
+      _log(LogSeverity.warning, message, component);
+
+  void info(String message, [String? component]) =>
+      _log(LogSeverity.info, message, component);
+
+  void debug(String message, [String? component]) =>
+      _log(LogSeverity.debug, message, component);
 }
 
-class LogMessage {
-  final DateTime dateTime;
-  final LogSeverity severity;
-  final String message;
-  final String? componentName;
-
-  new(this.dateTime, this.severity, this.message, [this.componentName]);
-
-  @override
-  String toString() => formatLog(this);
-}
-
-sealed class _LoggerInterface {
-  void error(String message, [String? component]);
-  void warning(String message, [String? component]);
-  void info(String message, [String? component]);
-  void debug(String message, [String? component]);
-}
-
-class LoggerHandler implements _LoggerInterface {
-  final SendPort _sdPort;
+/// Pass [Logger.handler] to a worker isolate to send entries to its logger.
+class LoggerHandler with _LogMethods {
+  final SendPort _sendPort;
   final bool _toUTC;
 
-  new(this._sdPort, this._toUTC);
-
-  void _send(LogSeverity level, String message, String? component) {
-    _sdPort.send(LogMessage(getTime(_toUTC), level, message, component));
-  }
+  /// Sends timestamped [LogMessage] objects to the supplied port.
+  LoggerHandler(this._sendPort, this._toUTC);
 
   @override
-  void error(String message, [String? component]) {
-    _send(LogSeverity.error, message, component);
-  }
-
-  @override
-  void warning(String message, [String? component]) {
-    _send(LogSeverity.warning, message, component);
-  }
-
-  @override
-  void info(String message, [String? component]) {
-    _send(LogSeverity.info, message, component);
-  }
-
-  @override
-  void debug(String message, [String? component]) {
-    _send(LogSeverity.debug, message, component);
+  void _log(LogSeverity level, String message, String? component) {
+    _sendPort.send(LogMessage(_timestamp(_toUTC), level, message, component));
   }
 }
 
-class Logger implements _LoggerInterface {
-  /// Starts listening on first access. The same handler works after [stop].
+/// Buffers local and worker entries and writes batches to the configured outputs.
+class Logger with _LogMethods {
+  /// Starts listening on first access. After [stop], worker entries are printed.
   late final LoggerHandler handler = _createHandler();
   StreamSubscription<LogMessage>? _workerMessages;
 
-  final List<LoggerInstance> _loggers = [];
-  List<LoggerInstance>? _initLoggers;
+  final List<LoggerInstance> _outputs = [];
+  late final List<LoggerInstance> _pendingOutputs;
   final List<LogMessage> _logs = [];
   Future<void>? _startFuture;
   Future<void>? _stopFuture;
   final bool _toUTC;
-  final Duration flushInterval;
-
-  // Flush timer
   late final Timer _timer;
   Future<void>? _activeWrite;
 
-  // Settings
+  /// Time between periodic writes.
+  final Duration flushInterval;
+
+  /// The least urgent severity to include in the output batches.
   LogSeverity severity;
 
   /// Copies [loggers] in order. Each output instance may appear only once.
   /// The minimum [flushInterval] is 500 milliseconds.
-  new(
+  /// Set [toUTC] to timestamp local and worker entries in UTC.
+  Logger(
     List<LoggerInstance> loggers, [
     this.severity = .info,
     this.flushInterval = const Duration(seconds: 1),
@@ -101,16 +74,15 @@ class Logger implements _LoggerInterface {
       );
     }
 
-    final outputs = List.of(loggers, growable: false);
+    _pendingOutputs = List.of(loggers);
     final seen = Set<LoggerInstance>.identity();
-    for (final output in outputs) {
+    for (final output in _pendingOutputs) {
       if (!seen.add(output)) {
         throw ArgumentError(
           'Each output instance may appear only once in loggers.',
         );
       }
     }
-    _initLoggers = outputs;
   }
 
   LoggerHandler _createHandler() {
@@ -137,18 +109,18 @@ class Logger implements _LoggerInterface {
   }
 
   Future<void> _startOutputs() async {
-    for (final logger in _initLoggers!) {
+    for (final output in _pendingOutputs) {
       try {
-        await logger.start();
-        _loggers.add(logger);
+        await output.start();
+        _outputs.add(output);
       } catch (error, stack) {
-        print('${logger.runtimeType} failed to start: $error\n$stack');
+        print('${output.runtimeType} failed to start: $error\n$stack');
       }
     }
-    _initLoggers = null;
+    _pendingOutputs.clear();
 
     _timer = Timer.periodic(flushInterval, (_) {
-      _activeWrite ??= _write().whenComplete(() {
+      _activeWrite ??= _flush().whenComplete(() {
         _activeWrite = null;
       });
     });
@@ -168,33 +140,34 @@ class Logger implements _LoggerInterface {
     await started;
     _timer.cancel();
     await _activeWrite;
-    await _write();
-    await _loggers.map((output) async => output.stop()).wait;
+    await _flush();
+    await _outputs.map((output) async => output.stop()).wait;
   }
 
   bool _accepts(LogSeverity level) => level.index <= severity.index;
 
-  void _addLog(LogSeverity level, String message, String? component) {
+  @override
+  void _log(LogSeverity level, String message, String? component) {
     if (_stopFuture != null) {
       throw StateError('Cannot log after shutdown has begun.');
     }
     if (!_accepts(level)) return;
-    _logs.add(LogMessage(getTime(_toUTC), level, message, component));
+    _logs.add(LogMessage(_timestamp(_toUTC), level, message, component));
   }
 
-  Future<void> _write() async {
+  Future<void> _flush() async {
     if (_logs.isEmpty) return;
 
     final batch = List<LogMessage>.unmodifiable(_logs);
     _logs.clear();
 
     final errors = await Future.wait<String?>(
-      _loggers.map((logger) async {
+      _outputs.map((output) async {
         try {
-          await logger.write(batch);
+          await output.write(batch);
           return null;
         } catch (error, stack) {
-          return '${logger.runtimeType} failed to write: $error\n$stack';
+          return '${output.runtimeType} failed to write: $error\n$stack';
         }
       }),
     );
@@ -202,25 +175,5 @@ class Logger implements _LoggerInterface {
     for (final error in errors.whereType<String>()) {
       print(error);
     }
-  }
-
-  @override
-  void error(String message, [String? component]) {
-    _addLog(LogSeverity.error, message, component);
-  }
-
-  @override
-  void warning(String message, [String? component]) {
-    _addLog(LogSeverity.warning, message, component);
-  }
-
-  @override
-  void info(String message, [String? component]) {
-    _addLog(LogSeverity.info, message, component);
-  }
-
-  @override
-  void debug(String message, [String? component]) {
-    _addLog(LogSeverity.debug, message, component);
   }
 }
