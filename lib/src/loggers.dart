@@ -4,15 +4,26 @@ import 'log_message.dart';
 import 'logger_instance.dart';
 
 /// UTC calendar period used to rotate an active log file.
-enum LogRotation { hourly, daily }
+enum LogRotation {
+  /// Start a new file on the first write in a later UTC hour.
+  hourly,
+
+  /// Start a new file on the first write in a later UTC day.
+  daily,
+}
 
 /// Appends each batch to [path] and rotates on UTC calendar boundaries.
 /// Use one writer per active path. Gzip applies only to rotated files.
 /// [stop] waits for queued compression. A gzip failure is printed and the
 /// uncompressed archive is kept.
 class FileLogger implements LoggerInstance {
+  /// Path of the active file. Relative paths are resolved at construction.
   final String path;
+
+  /// UTC calendar period used to group batches by write time.
   final LogRotation rotation;
+
+  /// Whether to gzip rotated files.
   final bool compress;
   final File _file;
   DateTime? _period;
@@ -21,12 +32,15 @@ class FileLogger implements LoggerInstance {
   Future<void> _writes = Future.value();
   Future<void> _compression = Future.value();
 
+  /// Creates an output with daily rotation and plain archives by default.
   FileLogger(
     this.path, {
     this.rotation = LogRotation.daily,
     this.compress = false,
   }) : _file = File(path).absolute;
 
+  /// Creates the parent directory and reads the active file's modification time
+  /// to recover its rotation period on restart.
   @override
   Future<void> start() {
     if (_stopped != null) {
@@ -56,6 +70,8 @@ class FileLogger implements LoggerInstance {
     return DateTime.utc(utc.year, utc.month, utc.day, hour);
   }
 
+  /// Appends a UTF-8 line for each entry and closes the file after the batch.
+  /// Concurrent calls are processed in order. File errors reach the caller.
   @override
   Future<void> write(List<LogMessage> logs) {
     final started = _started;
@@ -146,6 +162,8 @@ class FileLogger implements LoggerInstance {
     await archive.delete();
   }
 
+  /// Waits for accepted writes and pending gzip work to finish.
+  /// Calling this before the first start is a no-op.
   @override
   Future<void> stop() {
     final started = _started;

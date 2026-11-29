@@ -1,6 +1,7 @@
-name: logg_er
-description: Buffered logging for Dart with configurable outputs.
+name: isolate_batch_logger
+description: Buffered logging for native Dart applications, with worker isolate support, configurable outputs, and rotating log files with optional gzip compression.
 version: 1.0.0
+repository: https://github.com/miroslavgumirov/logg_er
 
 environment:
   sdk: ^3.14.1

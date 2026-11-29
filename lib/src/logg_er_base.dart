@@ -9,15 +9,19 @@ DateTime _timestamp(bool utc) => utc ? DateTime.timestamp() : DateTime.now();
 mixin _LogMethods {
   void _log(LogSeverity level, String message, String? component);
 
+  /// Logs an operation failure, optionally tagged with its [component].
   void error(String message, [String? component]) =>
       _log(LogSeverity.error, message, component);
 
+  /// Logs a condition that may require attention.
   void warning(String message, [String? component]) =>
       _log(LogSeverity.warning, message, component);
 
+  /// Logs a routine application event.
   void info(String message, [String? component]) =>
       _log(LogSeverity.info, message, component);
 
+  /// Logs diagnostic details at the least urgent severity.
   void debug(String message, [String? component]) =>
       _log(LogSeverity.debug, message, component);
 }
@@ -100,6 +104,7 @@ class Logger with _LogMethods {
   }
 
   /// Starts each output once. A stopped Logger cannot be restarted.
+  /// If an output fails to start, its error is printed and the others continue.
   Future<void> start() {
     if (_stopFuture != null) {
       return Future<void>.error(StateError('Logger shutdown has begun.'));
@@ -129,6 +134,7 @@ class Logger with _LogMethods {
   /// Stops accepting local entries, drains pending writes and closes the outputs.
   /// Worker records received from this point on are printed at every severity.
   /// Calling this before the first start is a no-op.
+  /// If any outputs fail to stop, the returned future reports a [ParallelWaitError].
   Future<void> stop() {
     final started = _startFuture;
     if (started == null) return Future<void>.value();
