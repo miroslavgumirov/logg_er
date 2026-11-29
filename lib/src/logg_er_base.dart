@@ -22,6 +22,9 @@ class LogMessage {
   final String? componentName;
 
   new(this.dateTime, this.severity, this.message, [this.componentName]);
+
+  @override
+  String toString() => formatLog(this);
 }
 
 sealed class _LoggerInterface {
@@ -58,21 +61,18 @@ class LoggerHandler implements _LoggerInterface {
 
   @override
   void debug(String message, [String? component]) {
-    _send(LogSeverity.info, message, component);
+    _send(LogSeverity.debug, message, component);
   }
 }
 
 class Logger implements _LoggerInterface {
-  late final LoggerHandler _handler = LoggerHandler(_rcPort.sendPort, _toUTC);
-  LoggerHandler get handler {
-    return _handler;
-  }
+  /// Starts listening on first access. The same handler works after [stop].
+  late final LoggerHandler handler = _createHandler();
+  StreamSubscription<LogMessage>? _workerMessages;
 
-  late ReceivePort _rcPort = ReceivePort();
-  // Loggerst and log messages
   final List<LoggerInstance> _loggers = [];
   List<LoggerInstance>? _initLoggers;
-  List<LogMessage> _logs = [];
+  final List<LogMessage> _logs = [];
   Future<void>? _startFuture;
   Future<void>? _stopFuture;
   final bool _toUTC;
@@ -85,14 +85,46 @@ class Logger implements _LoggerInterface {
   // Settings
   LogSeverity severity;
 
+  /// Copies [loggers] in order. Each output instance may appear only once.
+  /// The minimum [flushInterval] is 500 milliseconds.
   new(
     List<LoggerInstance> loggers, [
     this.severity = .info,
     this.flushInterval = const Duration(seconds: 1),
     bool toUTC = false,
-  ]) : _initLoggers = loggers,
-       _toUTC = toUTC {
-    if (loggers.isEmpty) return;
+  ]) : _toUTC = toUTC {
+    if (flushInterval < const Duration(milliseconds: 500)) {
+      throw ArgumentError.value(
+        flushInterval,
+        'flushInterval',
+        'Must be at least 500 ms.',
+      );
+    }
+
+    final outputs = List.of(loggers, growable: false);
+    final seen = Set<LoggerInstance>.identity();
+    for (final output in outputs) {
+      if (!seen.add(output)) {
+        throw ArgumentError(
+          'Each output instance may appear only once in loggers.',
+        );
+      }
+    }
+    _initLoggers = outputs;
+  }
+
+  LoggerHandler _createHandler() {
+    final port = ReceivePort.fromRawReceivePort(
+      RawReceivePort()..keepIsolateAlive = false,
+    );
+    _workerMessages = port.cast<LogMessage>().listen(
+      _stopFuture == null ? _receive : print,
+    );
+    return LoggerHandler(port.sendPort, _toUTC);
+  }
+
+  void _receive(LogMessage record) {
+    if (_accepts(record.severity)) _logs.add(record);
   }
 
   /// Starts each output once. A stopped Logger cannot be restarted.
@@ -123,6 +155,7 @@ class Logger implements _LoggerInterface {
   }
 
   /// Stops accepting local entries, drains pending writes and closes the outputs.
+  /// Worker records received from this point on are printed at every severity.
   /// Calling this before the first start is a no-op.
   Future<void> stop() {
     final started = _startFuture;
@@ -131,6 +164,7 @@ class Logger implements _LoggerInterface {
   }
 
   Future<void> _stopOutputs(Future<void> started) async {
+    _workerMessages?.onData(print);
     await started;
     _timer.cancel();
     await _activeWrite;
@@ -138,11 +172,13 @@ class Logger implements _LoggerInterface {
     await _loggers.map((output) async => output.stop()).wait;
   }
 
+  bool _accepts(LogSeverity level) => level.index <= severity.index;
+
   void _addLog(LogSeverity level, String message, String? component) {
     if (_stopFuture != null) {
       throw StateError('Cannot log after shutdown has begun.');
     }
-    if (level.index > severity.index) return;
+    if (!_accepts(level)) return;
     _logs.add(LogMessage(getTime(_toUTC), level, message, component));
   }
 
